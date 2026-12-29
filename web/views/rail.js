@@ -74,18 +74,30 @@ export function mount(railEl) {
 
 const UNTAGGED = "untagged";
 
+/** Your sessions group by tag; sessions shared with you (item 29) group by
+ *  owner, "shared · dana", ahead of untagged -- their tags are the owner's, not
+ *  yours. A tag filter is your workspace, so it shows only your own. (Tags are
+ *  [A-Za-z0-9_.-], so a "shared · x" name can never collide with one.) */
 function groupsOf(sessions, tag) {
-  if (tag) return [[tag, sessions.filter((s) => (s.tags || []).includes(tag))]];
+  const mine = sessions.filter(store.isMine);
+  if (tag) return [[tag, mine.filter((s) => (s.tags || []).includes(tag))]];
   const by = new Map();
-  for (const s of sessions) {
+  for (const s of mine) {
     const tags = s.tags && s.tags.length ? s.tags : [UNTAGGED];
     for (const t of tags) {
       if (!by.has(t)) by.set(t, []);
       by.get(t).push(s);
     }
   }
-  return [...by.entries()].sort(([a], [b]) =>
-    a === UNTAGGED ? 1 : b === UNTAGGED ? -1 : a.localeCompare(b));
+  const shared = new Map();
+  for (const s of sessions.filter((x) => !store.isMine(x))) {
+    const g = `shared · ${s.owner}`;
+    if (!shared.has(g)) shared.set(g, []);
+    shared.get(g).push(s);
+  }
+  const tagged = [...by.entries()].filter(([t]) => t !== UNTAGGED).sort(([a], [b]) => a.localeCompare(b));
+  return [...tagged, ...[...shared.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    ...(by.has(UNTAGGED) ? [[UNTAGGED, by.get(UNTAGGED)]] : [])];
 }
 
 function render() {
@@ -127,7 +139,7 @@ function toggleGroup(g) {
 
 function renderRow(s) {
   const el = h("div.row", { role: "treeitem", tabindex: "0" },
-    h("span.dot"), h("span.kind"), h("span.name"), h("span.chip.owner"), h("span.host"),
+    h("span.dot"), h("span.kind"), h("span.name"), h("span.chip.share"), h("span.chip.owner"), h("span.host"),
     h("span.fav", "★"), h("span.age"),
     h("button.more", { type: "button", title: "Session actions", "aria-label": "Session actions" }, "⋮"));
   el.addEventListener("click", (e) => {
@@ -160,6 +172,7 @@ function updateRow(el, s) {
   const host = el.querySelector(".host");
   host.textContent = s.host === "local" ? "" : s.host;
   host.hidden = s.host === "local";
+  shareChip(el.querySelector(".chip.share"), s);
   const owner = el.querySelector(".chip.owner");
   owner.textContent = s.owner || "";
   owner.hidden = !(prefs().ownerChips && st.auth && st.auth.admin && s.owner);
@@ -167,6 +180,26 @@ function updateRow(el, s) {
   el.querySelector(".age").textContent = s.state === "running" ? "now" : ago(s.age);
   el.classList.toggle("selected", st.focusedKey === `${s.host}\u001f${s.name}`);
   el.setAttribute("aria-label", `${s.label || s.name}, ${store.STATE_LABEL[s.state] || s.state}`);
+}
+
+/** The sharing chip (item 29): "view" on a session shared with you to watch
+ *  only; "shared" on one of yours that reaches someone, naming who in its
+ *  tooltip. Shared by the board's cards. */
+export function shareChip(chip, s) {
+  if (s.access === "view") {
+    chip.className = "chip share view";
+    chip.textContent = "view";
+    chip.title = `${s.owner} shared this to watch only`;
+    chip.hidden = false;
+  } else if (store.isMine(s) && (s.sharing || []).length) {
+    chip.className = "chip share out";
+    chip.textContent = "shared";
+    chip.title = "shared with " + s.sharing.map((x) =>
+      `${x.user} (${x.level})${x.via ? ` through the tag ${x.via}` : ""}`).join(", ");
+    chip.hidden = false;
+  } else {
+    chip.hidden = true;
+  }
 }
 
 export function isFavorite(s) {
@@ -180,12 +213,22 @@ export function openSession(s, where = "focused") {
 /** The one per-session menu: the rail's ⋮ and the board's cards use it.
  *  rowEl (optional) gets .menu-open while the menu is up. */
 export function rowMenu(s, at, rowEl) {
+  if (rowEl) rowEl.classList.add("menu-open");
+  const onClose = () => rowEl && rowEl.classList.remove("menu-open");
+  if (!store.isMine(s)) {
+    // Shared with you: open it, nothing else -- edit, favorite, relaunch and
+    // close are the owner's (the server refuses them anyway).
+    openMenu(at, [
+      { hint: `shared by ${s.owner}${s.access === "view" ? " · view only" : ""}` },
+      { label: "Open in second pane", icon: "⫿", kbd: "⇧⏎", onClick: () => openSession(s, "second") },
+    ], { onClose });
+    return;
+  }
   const info = kindInfo(s.kind);
   const fav = isFavorite(s);
   const saved = (store.get().saved || []).find((r) => r.host === s.host && r.name === s.name);
   const launch = (saved && saved.launch) || "resume";
   const flag = launch === "new" ? "" : (info.resume[launch] || "");
-  if (rowEl) rowEl.classList.add("menu-open");
   openMenu(at, [
     hooks.edit ? { label: "Edit session…", icon: "✎", onClick: () => hooks.edit(s) } : null,
     { label: fav ? "Remove from favorites" : "Add to favorites", icon: "★", onClick: () => setFavorite(s, !fav) },
@@ -195,7 +238,7 @@ export function rowMenu(s, at, rowEl) {
       hint: `${info.cmd} exited; the session is at a shell prompt` } : null,
     "sep",
     { label: "Close session…", icon: "✕", danger: true, onClick: () => closeSession(s) },
-  ].filter(Boolean), { onClose: () => rowEl && rowEl.classList.remove("menu-open") });
+  ].filter(Boolean), { onClose });
 }
 
 export async function setFavorite(s, favorite) {

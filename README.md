@@ -305,9 +305,27 @@ restart and a later resume from a saved profile. Sessions with no recorded owner
 serai, or before this existed — are visible to admins only, so an existing fleet
 doesn't land on a new user's board.
 
+**Sharing.** You can let someone else into a session of yours, either to
+**view** it (watch it live, nothing they type is sent) or to **use** it (attach
+and type alongside you, the way two tmux clients share one session). Share one
+session from its **Edit session…** form (*Shared with*), or every session with a
+tag from the workspace picker's **Share a tag…**. A tag share follows the tag, so
+a session you tag later is shared too and one you untag stops being shared.
+**Account → Sharing** lists everything you share, with a Stop on each row. Stop
+takes effect at once: a terminal they have open is cut off, and one you change
+between *view* and *use* switches over by itself.
+Shared sessions appear in the other person's rail under **shared · *your
+name***, and in their board marked with your name. Everything else stays yours:
+only you (and admins) can edit, restart, relaunch, close, rename or favorite
+it, or restore it once it has stopped. Two people in one session see the same
+screen; tmux sizes the window to whoever resized it last, and a viewer never
+resizes it. Sharing needs serai's login, so it is off with `SERAI_AUTH=off`.
+
 > **This is organisational separation, not a sandbox.** Every session runs as
 > serai's own OS user, so anyone who can open a shell in serai can reach every
 > session on the host regardless, and the file browser is not scoped at all.
+> That goes for *view* too: serai drops a viewer's keystrokes, but a viewer with
+> a shell of their own could attach to the session with tmux directly.
 > Give accounts to people you'd already trust with a shell on that machine.
 
 Passwords are stored only as **scrypt hashes** in `~/.config/serai/users.json`;

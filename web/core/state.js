@@ -47,6 +47,10 @@ export function session(host, name) {
   return state.sessions.find((s) => s.host === host && s.name === name);
 }
 
+/** A session the caller owns (or, as an admin, may manage) -- not one shared
+ *  with them (item 29). Rows from a server without sharing carry no access. */
+export const isMine = (s) => !s.access || s.access === "owner";
+
 /** Server state names -> the UI's vocabulary (and CSS dot classes). */
 export const STATE_CLASS = { running: "working", needs_input: "blocked", stuck: "stuck", done: "done", idle: "idle" };
 export const STATE_LABEL = { running: "working", needs_input: "needs you", stuck: "looping", done: "done", idle: "idle" };

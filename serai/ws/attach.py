@@ -14,8 +14,8 @@ import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from .. import auth, bridge, sessions, tmuxctl
-from ..api import common
+from .. import auth, bridge, sessions, store, tmuxctl
+from ..api import common, live
 from ..api.common import _pool
 
 router = APIRouter()
@@ -58,9 +58,9 @@ async def _pump_browser(ws: WebSocket, br: "bridge.Bridge") -> None:
             await br.resize(resize.get("cols"), resize.get("rows"))
 
 
-async def _close_ws(ws: WebSocket, code: int) -> None:
+async def _close_ws(ws: WebSocket, code: int, reason: str | None = None) -> None:
     try:
-        await ws.close(code=code)
+        await ws.close(code=code, reason=reason)
     except RuntimeError:
         pass  # already closed by the other side
 
@@ -124,7 +124,7 @@ async def ws_attach(ws: WebSocket) -> None:
         await ws.close(code=4400)
         return
 
-    # Refuse someone else's live session, and claim a new one for whoever made it.
+    # Refuse a live session the caller has no access to, and claim a new one.
     # Filtering the *list* hides sessions, but only this stops them being opened.
     # (Still an organisational boundary, not a security one -- see _owns.)
     loop = asyncio.get_running_loop()
@@ -135,19 +135,38 @@ async def ws_attach(ws: WebSocket) -> None:
         await ws.send_text(json.dumps({"error": f"{host} is not answering"}))
         await _close_ws(ws, 1011)
         return
+    profile = await loop.run_in_executor(_pool, store.get, host, name) or {}
+    stored_owner = profile.get("owner") or ""
     claim = ""
     claim_tags = ""
     if exists:
-        if not common._owns(ws_sess, await loop.run_in_executor(_pool, sessions.get_owner, host, name)):
+        # A session recreated without @serai_owner reads as its profile's owner,
+        # as the /api/sessions self-heal already treats it. The profile's tags
+        # and shares count only when the profile is this owner's.
+        owner = (await loop.run_in_executor(_pool, sessions.get_owner, host, name)) or stored_owner
+        same = owner == stored_owner
+        access = common._access(ws_sess, owner, profile.get("tags") if same else (),
+                                profile.get("shared") if same else None)
+        if not access:
             await ws.send_text("\r\n\x1b[31m[serai] that session belongs to another "
                                "user -- refusing to attach\x1b[0m\r\n")
             await ws.close(code=4403)
             return
     else:
         # Only a session this attach *creates* is claimed, and the claim rides in
-        # the same tmux command as the create so it can't race it. An admin
-        # opening an unowned session must not silently take it over.
-        claim = sessions.clean_owner(ws_sess.get("username") or "")
+        # the same tmux command as the create so it can't race it. A saved
+        # profile decides whose it is: restoring a stopped session must not hand
+        # it to whoever clicked (an admin, or a guessed name), so only its owner
+        # or an admin may, and it is claimed for the profile's owner. A share
+        # covers the running session, not starting it again. An admin opening an
+        # unowned live session must not silently take it over either (above).
+        if profile and not common._owns(ws_sess, stored_owner):
+            await ws.send_text("\r\n\x1b[31m[serai] that session belongs to another "
+                               "user -- refusing to attach\x1b[0m\r\n")
+            await ws.close(code=4403)
+            return
+        access = "owner"
+        claim = sessions.clean_owner(stored_owner or ws_sess.get("username") or "")
         # Tags from the + New form ride the create the same way; a re-attach to
         # an existing name passes none, so its tags are never clobbered.
         claim_tags = ",".join(sessions.clean_tags((q.get("tags") or "").split(",")))
@@ -164,6 +183,10 @@ async def ws_attach(ws: WebSocket) -> None:
         extra = sessions.clean_args(q.get("args") or "")
     except ValueError:
         extra = ""
+    if access != "owner":
+        # Someone the session is shared with opens it as it is: their attach
+        # must not rewrite the owner's start dir or args.
+        start_dir, extra = "", ""
     if exists:
         # Best effort, off the attach path. (A new session gets both inside its
         # create command instead: a separate set-option would race the create.)
@@ -182,7 +205,8 @@ async def ws_attach(ws: WebSocket) -> None:
 
     client = tmuxctl.ControlClient(tmuxctl.control_argv(host, name), env=sessions.client_env())
     br = bridge.Bridge(client, ws.send_bytes, ws.send_text, cols=cols, rows=rows,
-                       history=DEFAULT_HISTORY if history is None else history)
+                       history=DEFAULT_HISTORY if history is None else history,
+                       read_only=access == "view")
     try:
         await _start_control(host, client)
         await br.start()
@@ -199,25 +223,51 @@ async def ws_attach(ws: WebSocket) -> None:
         # unattachable (ssh trouble) -> 1011, which the client retries with backoff.
         await _close_ws(ws, 1011 if alive else 4410)
         return
-
-    pump = asyncio.create_task(_pump_browser(ws, br))
-    tasks = [asyncio.create_task(br.writer()), asyncio.create_task(br.maintain()), pump]
-    if WS_PING_INTERVAL > 0:
-        tasks.append(asyncio.create_task(_ws_keepalive(br.ping)))
+    # Let in by a share: hear about it if that share ends or changes meanwhile.
+    grant = None if access == "owner" else live.add(host, name, owner, ws_sess["username"], access)
+    tasks: list[asyncio.Task] = []
     tmux_gone = client.closed   # the client's own future; close() resolves it
     try:
-        done, _ = await asyncio.wait([tmux_gone, *tasks], return_when=asyncio.FIRST_COMPLETED)
+        if br.read_only:
+            # Ahead of the seed (the writer isn't running yet): the pane shows it is
+            # view-only and stops offering input. The server drops input regardless.
+            await ws.send_text(json.dumps({"readonly": True}))
+        if grant is not None:
+            await live.recheck()           # it may have ended while this attach was starting
+        pump = asyncio.create_task(_pump_browser(ws, br))
+        tasks += [asyncio.create_task(br.writer()), asyncio.create_task(br.maintain()), pump]
+        if WS_PING_INTERVAL > 0:
+            tasks.append(asyncio.create_task(_ws_keepalive(br.ping)))
+        ends = [tmux_gone, *tasks] + ([grant.changed] if grant is not None else [])
+        done, _ = await asyncio.wait(ends, return_when=asyncio.FIRST_COMPLETED)
         tmux_ended = tmux_gone.done()      # before close() below resolves it anyway
+        cut_off = grant is not None and grant.changed in done
+        if cut_off:
+            # Stop typing and output now, and close the browser's side first:
+            # the control client below can take seconds to go, over ssh.
+            br.read_only = True
+            for t in tasks:
+                t.cancel()
+            if grant.changed.result():
+                # Still shared, at another level: 4409, and the client reattaches
+                # at once with the access it has now.
+                await _close_ws(ws, 4409)
+            else:
+                await _close_ws(ws, 4403, "this session is no longer shared with you")
         for t in done:
-            if t is not tmux_gone and not t.cancelled() and t.exception() is not None:
+            if t in tasks and not t.cancelled() and t.exception() is not None:
                 exc = t.exception()
                 if not isinstance(exc, (WebSocketDisconnect, tmuxctl.ControlClosed, RuntimeError)):
                     print(f"[serai] attach {name}: {type(exc).__name__}: {exc}")
     finally:
+        if grant is not None:
+            live.drop(grant)
         for t in tasks:
             t.cancel()
         br.close()
         await client.close()
+    if cut_off:
+        return
     if tmux_ended:
         # The control client ended on tmux's side. Session gone (the program
         # exited, it was killed, or tmux moved us off it) -> 4410 so the client

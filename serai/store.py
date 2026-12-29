@@ -1,7 +1,8 @@
 """Persist saved session profiles so they can be started again on purpose.
 
 A live tmux session is an instance; this file is the *profile* -- host, name,
-kind, label, dir, tags, args, owner -- of sessions the operator meant to keep.
+kind, label, dir, tags, args, owner, and who it is shared with -- of sessions
+the operator meant to keep.
 Creating or seeing a session upserts a profile; an explicit kill/forget
 (:func:`remove`) drops it. A session that merely vanishes (``/exit``, reboot)
 keeps its profile, so resume is on demand from + New / the palette, not a
@@ -25,11 +26,16 @@ except ImportError:
     fcntl = None
 
 # the descriptor kept per session -- enough to recreate it, nothing sensitive.
-# `favorite` and `launch` are store-side only: they are never read from a live
-# session (they are not tmux options), so upsert decides them purely from the
-# stored record, never a poll.
+# `favorite`, `launch` and `shared` are store-side only: they are never read from
+# a live session (they are not tmux options), so upsert decides them purely from
+# the stored record, never a poll.
 _FIELDS = ("host", "name", "kind", "label", "path", "tags", "args", "owner",
-           "favorite", "launch")
+           "favorite", "launch", "shared")
+
+# what another user may do with a session shared with them (item 29): watch it,
+# or attach and type. "" is the clear. Everything else -- close, restart, edit,
+# rename, tags, favorite -- stays with the owner and admins.
+SHARE_LEVELS = ("view", "use", "")
 
 # how a profile starts an agent: a fresh run, pick up the last conversation, or
 # open the picker. "" is the clear -- fall back to effective_launch's default.
@@ -170,6 +176,10 @@ def upsert(records: list[dict]) -> None:
             # undecided profile is computed on read by effective_launch, never
             # written, so a poll storing "resume" here would be the bug.
             rec["launch"] = (prior or {}).get("launch") or ""
+            # ...and shared (item 29), the sixth store-side field: {user: level},
+            # written only by set_shared. A poll carries it forward and never
+            # clears it; the live row has no such value to degrade.
+            rec["shared"] = dict((prior or {}).get("shared") or {})
             # An explicit start-in dir is authoritative over wherever the pane sits.
             # serai's own cwd is disqualified in *either* role: it is not a dir anyone
             # chose, and once it leaks into @serai_dir it would otherwise reassert
@@ -251,6 +261,68 @@ def set_launch(host: str, name: str, launch: str) -> None:
             return
         if rec.get("launch") != launch:
             rec["launch"] = launch
+            _save(data)
+
+
+def set_shared(host: str, name: str, user: str, level: str) -> dict | None:
+    """Share a saved profile with ``user`` at ``level`` ("view" / "use"), or
+    stop sharing it (``""``). The only writer of ``shared``: upsert merely
+    carries it forward. Returns the profile's new ``{user: level}``, or None if
+    there is no profile yet (unlike set_favorite the caller has to know: a share
+    that silently didn't happen would look granted).
+
+    Raises ValueError for a level outside SHARE_LEVELS -- a fixed literal, never
+    free text, like launch."""
+    if level not in SHARE_LEVELS:
+        raise ValueError(f"invalid share level: {level!r}")
+    with _locked():
+        data = _load()
+        rec = data.get(_key(host, name))
+        if rec is None:
+            return None
+        shared = dict(rec.get("shared") or {})
+        if level:
+            shared[user] = level
+        else:
+            shared.pop(user, None)
+        if shared != (rec.get("shared") or {}):
+            rec["shared"] = shared
+            _save(data)
+        return shared
+
+
+def rename(host: str, old: str, new: str) -> None:
+    """Move a profile to a session's new name.
+
+    tmux carries the session's own options (tags, args, owner, dir) across a
+    rename, but the store-side fields -- favorite, launch, shared -- live here
+    under the old key. Without this a rename quietly dropped them and left the
+    old name behind as a not-running profile. A no-op when there is no profile
+    for the old name; an existing profile under the new name is replaced, since
+    the session that now holds the name is this one."""
+    if old == new:
+        return
+    with _locked():
+        data = _load()
+        rec = data.pop(_key(host, old), None)
+        if rec is None:
+            return
+        rec["name"] = new
+        data[_key(host, new)] = rec
+        _save(data)
+
+
+def forget_user(user: str) -> None:
+    """Drop ``user`` from every profile's shares -- called when the account is
+    removed, so a later account with the same name doesn't inherit them."""
+    with _locked():
+        data = _load()
+        changed = False
+        for rec in data.values():
+            if user in (rec.get("shared") or {}):
+                rec["shared"] = {u: v for u, v in rec["shared"].items() if u != user}
+                changed = True
+        if changed:
             _save(data)
 
 

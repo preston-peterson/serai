@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .. import sessions, store
-from . import common
+from . import common, live
 from .common import _pool
 
 router = APIRouter()
@@ -117,5 +117,6 @@ async def api_profile_forget(request: Request) -> JSONResponse:
     _, host, name = t
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(_pool, store.remove, host, name)
+    await live.recheck()        # its shares went with it
     return JSONResponse({"ok": True})
 

@@ -21,6 +21,7 @@ import * as topbar from "../views/topbar.js";
 import * as rail from "../views/rail.js";
 import * as panes from "../views/panes.js";
 import { kindInfo } from "../term/pane.js";
+import { sharingOn, shareControl, applyShares } from "./sharing.js";
 
 const UNSAFE = /[^A-Za-z0-9_.-]/g;        // the charset serai's session_name() allows
 const LAUNCH_MODES = [["new", "new"], ["continue", "continue last"], ["resume", "resume picker"]];
@@ -88,7 +89,12 @@ function form({ session = null, prefill = {} }) {
   const base = {
     name: session && session.name, kind: start.kind, label: start.label,
     tags: [...st.tags], dir: start.dir, args: start.args, launch: launch0, favorite: st.favorite,
+    shared: { ...((edit && session.shared) || {}) },
   };
+  // Shared with (item 29): Edit only, for a session someone owns, with logins on.
+  // The owner can't be added to their own session.
+  const sharing = edit && sharingOn() && session.owner && store.isMine(session)
+    ? shareControl(base.shared, { exclude: [session.owner] }) : null;
 
   const hostSel = h("select.select", {
     disabled: edit,                        // an Edit acts on this session's own host:
@@ -147,7 +153,8 @@ function form({ session = null, prefill = {} }) {
       row("Launch", launchSeg, h("div.help", "how the agent starts; --resume in Args overrides this")),
       row("Args", argsInput),
       row("Tags", tags.el),
-      row("Favorite", favBtn)),
+      sharing ? row("Shared with", sharing.el, h("div.help", sharingHelp(session))) : null,
+      row("Favorite", favBtn)).filter(Boolean),
     actions: edit ? [
       { label: "Forget profile…", kind: "danger", left: true, close: false, onClick: forgetProfile },
       { label: "Cancel" },
@@ -328,6 +335,12 @@ function form({ session = null, prefill = {} }) {
       must(await post("/api/favorite", { host: st.host, name: base.name, favorite: st.favorite }), "set its favorite");
       base.favorite = st.favorite;
     }
+    if (sharing) {
+      await applyShares(base.shared, sharing.value(), async (user, level) => {
+        must(await post("/api/share", { host: st.host, name: base.name, user, level }), `share it with ${user}`);
+        if (level) base.shared[user] = level; else delete base.shared[user];
+      });
+    }
     return base.name;
   }
 
@@ -358,6 +371,14 @@ function form({ session = null, prefill = {} }) {
     labelInput.focus();
     return false;
   }
+}
+
+/** Under "Shared with": who a tag share also reaches, then the rule. */
+function sharingHelp(session) {
+  const via = (session.sharing || []).filter((x) => x.via);
+  const also = via.map((x) => [`${x.user} can also ${x.level} it through the tag `, h("b", { class: "mono" }, x.via), " · "]);
+  const mine = session.owner === (store.get().auth || {}).user;
+  return [...also.flat(), mine ? "only you can change or close it" : `only ${session.owner} and admins can change or close it`];
 }
 
 // ------------------------------------------------------------------- controls

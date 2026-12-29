@@ -43,6 +43,8 @@ export function mount() {
   build();
   PHONE.addEventListener("change", apply);
   store.subscribe(["sessions", "saved", "tag", "kinds", "focusedKey"], () => { if (PHONE.matches) render(); });
+  // the server's view-only word arrives on the socket, before the next poll
+  window.addEventListener("serai:readonly", () => { if (PHONE.matches) renderHeader(); });
   apply();
 }
 
@@ -127,7 +129,8 @@ function show(which) {
 
 function visibleSessions() {
   const { sessions, tag } = store.get();
-  return tag ? sessions.filter((s) => (s.tags || []).includes(tag)) : sessions;
+  // a tag is your own workspace: shared sessions carry their owner's tags (item 29)
+  return tag ? sessions.filter((s) => store.isMine(s) && (s.tags || []).includes(tag)) : sessions;
 }
 
 function render() {
@@ -163,7 +166,8 @@ function updateSection(el, state, items) {
 
 function card(s, compact) {
   const el = h(`div.pcard${compact ? ".compact" : ""}`, { role: "button", tabindex: "0" },
-    h("div.h", h("span.dot"), h("span.kind"), h("span.name"), h("span.fav", "★"), h("span.age"),
+    h("div.h", h("span.dot"), h("span.kind"), h("span.name"), h("span.chip.share.by"),
+      h("span.chip.share.view", "view"), h("span.fav", "★"), h("span.age"),
       h("button.more", { type: "button", "aria-label": "Session actions" }, "⋮")),
     compact ? null : h("div.tail"),
     compact ? null : h("div.state", h("b"), h("span.host")));
@@ -188,6 +192,10 @@ function updateCard(el, s) {
   chip.className = `kind ${info.chip}`;
   chip.textContent = info.chip.toUpperCase();
   el.querySelector(".name").textContent = s.label || s.name;
+  const by = el.querySelector(".chip.share.by");
+  by.textContent = s.owner || "";
+  by.hidden = store.isMine(s);
+  el.querySelector(".chip.share.view").hidden = s.access !== "view";
   el.querySelector(".fav").hidden = !isFavorite(s);
   el.querySelector(".age").textContent = s.state === "running" ? "now" : ago(s.age);
   const tail = el.querySelector(".tail");
@@ -216,12 +224,18 @@ function focusedSession() {
 
 function renderHeader() {
   const s = focusedSession();
-  if (!s) { fill(header, h("button.back", { type: "button", onclick: () => show("list") }, "‹")); return; }
+  if (!s) { keybarEl.hidden = false; fill(header, h("button.back", { type: "button", onclick: () => show("list") }, "‹")); return; }
   const info = kindInfo(s.kind);
   const cls = store.STATE_CLASS[s.state] || "idle";
+  // View-only (item 29): no key bar -- nothing typed would be sent. The pane's
+  // own view-only line says why.
+  const p = panes.focusedPane();
+  const watching = (p && p.readOnly) || s.access === "view";
+  keybarEl.hidden = watching;
   fill(header,
     h("button.back", { type: "button", title: "All sessions", onclick: () => show("list") }, "‹"),
-    h("div.title", h(`span.dot.${cls}`), h(`span.kind.${info.chip}`, info.chip.toUpperCase()), h("span.name", s.label || s.name)),
+    h("div.title", h(`span.dot.${cls}`), h(`span.kind.${info.chip}`, info.chip.toUpperCase()), h("span.name", s.label || s.name),
+      watching ? h("span.chip.share.view", "view") : null),
     h("button.btn", { type: "button", title: "Session actions", onclick: () => sheet(s) }, "⋮"));
 }
 
@@ -345,17 +359,20 @@ function sheet(s) {
   const files = h("div.sfiles");
   const row = (icon, label, meta, fn, cls = "") =>
     h(`button.frow${cls}`, { type: "button", onclick: fn }, h("span.ico", icon), label, meta ? h("span.meta", meta) : null);
+  // Shared with you (item 29): who it's from, and its files -- the actions are the owner's.
+  const mine = store.isMine(s);
   const panel = h("div.sheet", { role: "dialog", "aria-label": `${s.label || s.name} actions` },
     h("div.grab"),
     h("div.shead", h(`span.kind.${info.chip}`, info.chip.toUpperCase()), h("b", s.label || s.name),
       h("span", `· ${s.host} · ${shortPath(dir)}`),
-      h("button.btn.sm", { type: "button", onclick: async () => { closeSheet(); await setFavorite(s, !fav); } },
-        fav ? "★ favorite" : "☆ favorite")),
-    row("✎", "Edit session…", "", () => { closeSheet(); openEdit(s); }),
-    info.agent && s.at_prompt
+      mine ? h("button.btn.sm", { type: "button", onclick: async () => { closeSheet(); await setFavorite(s, !fav); } },
+        fav ? "★ favorite" : "☆ favorite") : null),
+    mine ? null : h("div.sfiles-head", `shared by ${s.owner}${s.access === "view" ? " · view only" : ""}`),
+    mine ? row("✎", "Edit session…", "", () => { closeSheet(); openEdit(s); }) : null,
+    !mine ? null : info.agent && s.at_prompt
       ? row("▶", `Relaunch ${info.cmd}`, "", async () => { closeSheet(); await relaunch(s); })
       : row("↻", "Restart…", "", () => { closeSheet(); restart(s, saved); }),
-    row("✕", "Close session…", "", async () => { closeSheet(); await closeSession(s); }, ".danger"),
+    mine ? row("✕", "Close session…", "", async () => { closeSheet(); await closeSession(s); }, ".danger") : null,
     h("div.sfiles-head", "files"),
     files);
   sheetEl = h("div.sheet-scrim", { onclick: (e) => { if (e.target === sheetEl) closeSheet(); } }, panel);

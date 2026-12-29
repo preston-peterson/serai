@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from .. import auth, config, sessions, store
+from .. import auth, config, sessions, shares, store
 from .. import __version__
 
 _pool = ThreadPoolExecutor(max_workers=8)
@@ -83,6 +83,34 @@ def _owns(sess: dict | None, owner: str) -> bool:
     if sess.get("admin"):
         return True
     return bool(owner) and owner == sess.get("username")
+
+
+def _access(sess: dict | None, owner: str, tags=(), shared: dict | None = None,
+            tag_shares: dict | None = None) -> str:
+    """What this caller may do with a session: ``"owner"``, ``"use"``, ``"view"``
+    or ``""`` (nothing -- it stays hidden).
+
+    ``"owner"`` is :func:`_owns` -- the owner, or any admin. Otherwise a share
+    (item 29) can grant ``use`` (attach and type) or ``view`` (watch only):
+    directly on the session's saved profile (``shared``, ``{user: level}``), or
+    through one of its ``tags`` that the owner shared (:mod:`serai.shares`;
+    pass ``tag_shares`` from ``shares.load()`` when checking many rows). The
+    higher of the two wins. An unowned session can't be shared: nobody but an
+    admin can see it, so there is nobody to have shared it.
+
+    Seeing and attaching only. Every change to a session -- close, restart,
+    edit, rename, tags, favorite, relaunch, sharing it on -- still goes through
+    ``_owns`` (``_target``). Same caveat as ``_owns``: organisational, not a
+    security boundary.
+    """
+    if _owns(sess, owner):
+        return "owner"
+    me = (sess or {}).get("username")
+    if not me or not owner:
+        return ""
+    direct = (shared or {}).get(me, "")
+    via_tag = shares.level(owner, tags or (), me, tag_shares)
+    return "use" if "use" in (direct, via_tag) else ("view" if "view" in (direct, via_tag) else "")
 
 
 async def _may_touch(sess: dict | None, host: str, name: str) -> bool:

@@ -188,6 +188,8 @@ BODY_BTN = ("[...document.querySelectorAll('.dialog-body button')]"
 FOOT_BTN = ("[...document.querySelectorAll('.dialog-foot button')]"
             ".find(b => b.textContent === '{label}')")
 TAB = "[...document.querySelectorAll('.dialog .tab')]"
+TAB_NAMES = f"{TAB}.map(t => t.firstChild.textContent).join(',')"
+TAB_NAMED = "[...document.querySelectorAll('.dialog .tab')].find(t => t.firstChild.textContent === '{}')"
 TOAST = "[...document.querySelectorAll('.toasts .toast')].map(t => t.textContent).join('|')"
 
 
@@ -245,8 +247,9 @@ def test_account_password_change_then_sign_in_again(stack):
             # --- avatar menu > Account… -------------------------------------
             await open_account()
 
-            check("three tabs, the admin two badged", await c.eval(
-                f"{TAB}.length === 3 && {TAB}.filter(t => t.querySelector('.badge')).length === 2"))
+            check("four tabs, the admin two badged", await c.eval(
+                f"{TAB_NAMES} === 'Profile,Sharing,Users,Network'"
+                f" && {TAB}.filter(t => t.querySelector('.badge')).map(t => t.firstChild.textContent).join(',') === 'Users,Network'"))
             check("Profile opens", await c.eval(
                 f"document.querySelector('.dialog .tab.active').firstChild.textContent") == "Profile")
             check("footer is Log out left, Close right", await c.eval(
@@ -295,7 +298,7 @@ def test_account_password_change_then_sign_in_again(stack):
                 await c.shot(os.path.join(shots, "account-profile.png"))
 
             # --- the other two tabs an admin gets --------------------------
-            await c.eval(f"{TAB}[1].click()")
+            await c.eval(f"{TAB_NAMED.format('Users')}.click()")
             check("Users lists this account", await c.wait(
                 "!!document.querySelector('.dialog .table') "
                 "&& [...document.querySelectorAll('.dialog .table tbody tr')]"
@@ -357,7 +360,7 @@ def test_account_password_change_then_sign_in_again(stack):
             if shots:
                 await c.shot(os.path.join(shots, "account-users.png"))
 
-            await c.eval(f"{TAB}[2].click()")
+            await c.eval(f"{TAB_NAMED.format('Network')}.click()")
             check("Network is seeded from what is in effect", await c.wait(
                 f"({FIELD.format(name='Listen address')}).querySelector('input').value === '127.0.0.1'", 8))
             check("it says a restart is coming", await c.eval(
@@ -382,8 +385,8 @@ def test_account_password_change_then_sign_in_again(stack):
             check("carol gets in with the reset password", await c.eval(f"!document.querySelector('{COVER}')"))
             check("and not the one she was made with", not login_works(stack.port, "carol", OLD_PW))
             await open_account()
-            check("a non-admin sees one tab", await c.wait(
-                f"{TAB}.length === 1 && {TAB}[0].firstChild.textContent === 'Profile'", 8))
+            check("a non-admin sees Profile and Sharing, unbadged", await c.wait(
+                f"{TAB_NAMES} === 'Profile,Sharing' && !document.querySelector('.dialog .tab .badge')", 8))
             check("with no admin panel behind it", await c.eval(
                 "document.querySelectorAll('.dialog .table, .dialog .addrow, .dialog .note.warn')"
                 ".length") == 0)

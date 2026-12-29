@@ -7,8 +7,8 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import auth
-from . import common
+from .. import auth, shares, store
+from . import common, live
 from .common import _pool
 
 router = APIRouter()
@@ -134,6 +134,11 @@ async def api_users_remove(username: str, request: Request) -> JSONResponse:
         await loop.run_in_executor(_pool, auth.remove_user, username)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    # A later account with the same name must not inherit what was shared with
+    # (or by) this one.
+    await loop.run_in_executor(_pool, store.forget_user, username)
+    await loop.run_in_executor(_pool, shares.forget_user, username)
+    await live.recheck()
     return JSONResponse({"ok": True})
 
 

@@ -46,6 +46,7 @@ export class Pane {
     this.ws = null;
     this.gen = 0;                  // bumps on every attach; stale sockets check it
     this.retries = 0;
+    this.readOnly = false;         // the server said this attach is view-only (item 29)
 
     this.dot = h("span.dot");
     this.chip = h("span.kind");
@@ -54,10 +55,11 @@ export class Pane {
     this.actionsEl = h("div.actions");
     this.head = h("div.pane-head", this.dot, this.chip, this.title, this.sub, this.actionsEl);
     this.relaunch = h("div.relaunch", { hidden: true });
+    this.viewNote = h("div.relaunch.viewonly", { hidden: true });
     this.host = h("div.term");
     this.placeholder = h("div.pane-empty", { hidden: true });
     this.el = h("div.pane", { onmousedown: () => this.opts.onFocus && this.opts.onFocus(this) },
-      this.head, this.relaunch, this.host, this.placeholder);
+      this.head, this.relaunch, this.viewNote, this.host, this.placeholder);
 
     this.term = new window.Terminal(termOptions());
     this.fit = new window.FitAddon.FitAddon();
@@ -112,6 +114,9 @@ export class Pane {
   }
 
   send(bytes) {
+    // A view-only share: nothing typed or pasted leaves the browser. (The server
+    // drops it regardless; this keeps the pane honest about it.)
+    if (this.readOnly) return false;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(bytes);
     return true;
@@ -123,6 +128,7 @@ export class Pane {
     if (!t) {
       this.head.hidden = true;
       this.relaunch.hidden = true;
+      this.viewNote.hidden = true;
       this.host.hidden = true;
       this.placeholder.hidden = false;
       fill(this.placeholder, h("div", "No session in this pane."),
@@ -138,8 +144,15 @@ export class Pane {
     this.chip.textContent = info.chip.toUpperCase();
     this.title.textContent = (live && live.label) || t.label || t.name;
     const dir = (live && (live.dir || live.path)) || t.path || "";
-    this.sub.textContent = `· ${t.host}${dir ? " · " + shortPath(dir) : ""}`;
+    const theirs = live && !store.isMine(live);
+    this.sub.textContent = `· ${t.host}${dir ? " · " + shortPath(dir) : ""}${theirs ? ` · shared by ${live.owner}` : ""}`;
     this.renderRelaunch(live, info);
+    const watching = this.readOnly || (live && live.access === "view");
+    this.viewNote.hidden = !watching;
+    if (watching) {
+      fill(this.viewNote, h("span.dot.idle"),
+        `view only · ${(live && live.owner) || "its owner"} shared this for you to watch. What you type isn't sent.`);
+    }
   }
 
   renderActions() {
@@ -147,6 +160,9 @@ export class Pane {
   }
 
   refit() {
+    // View-only: the pane keeps its owner's size (from the seed and size frames);
+    // fitting would reflow it to this window, and the server ignores our size.
+    if (this.readOnly) return;
     if (this.host.hidden || !this.host.clientWidth) return;
     try { this.fit.fit(); } catch { return; }
     clearTimeout(this._resizeTimer);
@@ -175,7 +191,8 @@ export class Pane {
   // -- relaunch strip ----------------------------------------------------------
 
   renderRelaunch(live, info) {
-    const show = !!(live && info.agent && live.at_prompt);
+    // Relaunching types into the session: the owner's to do, not a sharee's.
+    const show = !!(live && info.agent && live.at_prompt && store.isMine(live));
     this.relaunch.hidden = !show;
     if (!show) return;
     const saved = (store.get().saved || []).find((r) => r.host === live.host && r.name === live.name);
@@ -219,6 +236,9 @@ export class Pane {
     this.closeSocket();
     const t = this.target;
     if (!t) return;
+    // Every attach starts writable; the server says first thing if it isn't.
+    this.readOnly = false;
+    this.term.options.disableStdin = false;
     try { this.fit.fit(); } catch { /* not laid out yet; the server clamps */ }
     const q = new URLSearchParams({ host: t.host, kind: t.kind || "shell", label: t.label || "main" });
     if (t.name) q.set("name", t.name);
@@ -252,6 +272,13 @@ export class Pane {
       if (ev.data.charAt(0) === "{") { try { m = JSON.parse(ev.data); } catch { m = null; } }
       if (!m) { this.term.write(ev.data); return; }       // a plain server notice
       if (m.ping) return;
+      if (m.readonly) {
+        this.readOnly = true;
+        this.term.options.disableStdin = true;
+        this.refresh();
+        window.dispatchEvent(new CustomEvent("serai:readonly", { detail: { pane: this } }));
+        return;
+      }
       if (m.seed === "begin") {
         // A full snapshot follows (history, screen, modes, cursor). The server
         // created/attached at our size; adopt the pane's if it differs.
@@ -276,7 +303,20 @@ export class Pane {
         return;
       }
       if (code === 4404) { this.term.write(`\r\n\x1b[31m[serai] ${t.host} is not in your ssh config\x1b[0m\r\n`); return; }
-      if (code === 4403) { this.term.write("\r\n\x1b[31m[serai] that session belongs to another user\x1b[0m\r\n"); return; }
+      if (code === 4403) {
+        // Not (or no longer) yours to open. A share that just ended says so; the
+        // poll takes the session out of the rail.
+        this.term.write(`\r\n\x1b[31m[serai] ${ev.reason || "that session belongs to another user"}\x1b[0m\r\n`);
+        this.readOnly = false;
+        this.refresh();
+        window.dispatchEvent(new CustomEvent("serai:poll"));
+        return;
+      }
+      if (code === 4409) {         // still shared, now to view or to use: reattach as that
+        this.connect(gen);
+        window.dispatchEvent(new CustomEvent("serai:poll"));
+        return;
+      }
       if (code === 4400) return;   // invalid session name: the server already said so; retrying can't help
       if (code === 4401) {
         this.term.write("\r\n\x1b[33m[signed out -- sign in again to reattach]\x1b[0m\r\n");

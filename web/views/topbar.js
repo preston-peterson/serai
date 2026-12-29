@@ -37,25 +37,35 @@ export function addButton(order, el) {
   slots.replaceChildren(...buttons.filter((b) => b.order >= 0).map((b) => b.el));
 }
 
+/** Tags are a workspace of your own: a session shared with you carries its
+ *  owner's tags, which are not yours to filter by (item 29). */
 function tagCounts() {
   const counts = new Map();
-  for (const s of store.get().sessions) for (const t of s.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  for (const s of store.get().sessions.filter(store.isMine)) {
+    for (const t of s.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  }
   return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
 function renderTag() {
   const { tag, sessions } = store.get();
-  const n = tag ? sessions.filter((s) => (s.tags || []).includes(tag)).length : sessions.length;
+  const n = tag ? sessions.filter((s) => store.isMine(s) && (s.tags || []).includes(tag)).length : sessions.length;
   fill(tagBtn, h("span.ico", "◇"), tag || "all tags", h("span.n", String(n)), " ▾");
 }
+
+const tagMenuHooks = [];
+/** addTagMenuItem(() => item | null) -- an entry under the tags (Share a tag…). */
+export function addTagMenuItem(fn) { tagMenuHooks.push(fn); }
 
 export function tagMenu(anchor) {
   const cur = store.get().tag;
   const pick = (t) => { store.set({ tag: t }); remember("tag", t); };
+  const extra = tagMenuHooks.map((f) => f()).filter(Boolean);
   openMenu(anchor, [
     { label: "All tags", icon: cur ? "" : "✓", sub: String(store.get().sessions.length), onClick: () => pick("") },
     "sep",
     ...tagCounts().map(([t, n]) => ({ label: t, icon: cur === t ? "✓" : "", sub: String(n), onClick: () => pick(t) })),
+    ...(extra.length ? ["sep", ...extra] : []),
   ]);
 }
 

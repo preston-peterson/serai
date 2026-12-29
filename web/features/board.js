@@ -43,10 +43,16 @@ function show(on) {
   if (on) render();
 }
 
-function visible() {
+/** Under a tag filter only your own sessions: a shared one carries its owner's
+ *  tags, not yours (item 29, same rule as the rail). */
+function tagged() {
   const st = store.get();
-  const tagged = st.tag ? st.sessions.filter((s) => (s.tags || []).includes(st.tag)) : st.sessions;
-  return stateFilter ? tagged.filter((s) => s.state === stateFilter) : tagged;
+  return st.tag ? st.sessions.filter((s) => store.isMine(s) && (s.tags || []).includes(st.tag)) : st.sessions;
+}
+
+function visible() {
+  const all = tagged();
+  return stateFilter ? all.filter((s) => s.state === stateFilter) : all;
 }
 
 function byStateThenLabel(a, b) {
@@ -60,9 +66,7 @@ function isFavorite(s) {
 
 function render() {
   if (!boardEl || boardEl.hidden) return;
-  const all = store.get().tag
-    ? store.get().sessions.filter((s) => (s.tags || []).includes(store.get().tag))
-    : store.get().sessions;
+  const all = tagged();
   // A filter on a state nothing is in any more would hide its own chip and
   // leave the board stuck on "No sessions in this state": drop it.
   if (stateFilter && !all.some((s) => s.state === stateFilter)) stateFilter = "";
@@ -90,7 +94,8 @@ function render() {
 
 function renderCard(s) {
   const el = h("div.card",
-    h("div.ch", h("span.dot"), h("span.kind"), h("span.name"), h("span.host"), h("span.fav", "★"),
+    h("div.ch", h("span.dot"), h("span.kind"), h("span.name"), h("span.chip.share.by"),
+      h("span.chip.share.view", "view"), h("span.host"), h("span.fav", "★"),
       h("button.more", { type: "button", title: "Session actions", "aria-label": "Session actions" }, "⋮")),
     h("div.term"),
     h("div.cf", h("b"), h("span.age")));
@@ -120,6 +125,14 @@ function updateCard(el, s) {
   chip.textContent = info.chip.toUpperCase();
   el.querySelector(".name").textContent = s.label || s.name;
   el.querySelector(".name").title = s.name;
+  // Shared with you (item 29): whose it is, and whether you can only watch.
+  const by = el.querySelector(".chip.share.by");
+  by.textContent = s.owner || "";
+  by.title = `shared by ${s.owner}`;
+  by.hidden = store.isMine(s);
+  const view = el.querySelector(".chip.share.view");
+  view.title = `${s.owner} shared this to watch only`;
+  view.hidden = s.access !== "view";
   const host = el.querySelector(".host");
   host.textContent = s.host === "local" ? "" : s.host;
   host.hidden = s.host === "local";

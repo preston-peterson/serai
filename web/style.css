@@ -371,3 +371,19 @@ body.phone .term { padding: 4px 4px 2px 6px; }
    reach the terminal: the event bubbles to .xterm, where xterm listens. */
 body.phone .xterm-screen { pointer-events: none; }
 body.phone .xterm-viewport { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+/* ---- item 29: sharing (ported verbatim from the approved mockup) ---- */
+.chip.share{font-size:.66rem;padding:0 6px}
+.chip.share.out{color:var(--accent);border-color:var(--accent-bg);background:var(--accent-bg)}
+.sharelist{display:flex;flex-direction:column;gap:6px}
+.sharerow{display:flex;align-items:center;gap:10px}
+.sharerow .who{display:flex;align-items:center;gap:8px;min-width:10ch;font:.84rem var(--mono);color:var(--text)}
+.sharerow .who .avatar{width:22px;height:22px;font-size:.66rem}
+.sharerow .seg button{padding:3px 10px;font-size:.78rem}
+.sharerow .x{color:var(--text-faint);padding:2px 7px;border-radius:4px}
+.sharerow .x:hover{color:var(--danger);background:var(--danger-bg)}
+.shareadd{display:flex;gap:8px;align-items:center}
+.shareadd .select{width:auto;min-width:18ch}
+.dsec{color:var(--text-faint);font:600 .68rem var(--mono);letter-spacing:.12em;text-transform:uppercase;padding:14px 0 6px}
+.dsec:first-child{padding-top:10px}
+.table td .seg button{padding:3px 10px;font-size:.78rem}

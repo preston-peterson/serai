@@ -1,4 +1,4 @@
-// Account: ONE dialog -- Profile for everyone, Users and Network for admins.
+// Account: ONE dialog -- Profile and Sharing for everyone, Users and Network for admins.
 // Reached from the avatar menu, and the only place a person changes their own
 // password. The footer is the same on every tab (Log out left, Close right)
 // because each panel ends itself -- Change password, Add, Apply & restart --
@@ -15,11 +15,13 @@ import * as store from "../core/state.js";
 import * as dialog from "../core/dialog.js";
 import * as topbar from "../views/topbar.js";
 import { logout } from "./login.js";
+import { sharingOn, sharingPanel } from "./sharing.js";
 
 const PW_MIN = 8;
 // No I/l/O/0/1: a reset password is read off one screen and typed on a phone.
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-const TAB_LABEL = { profile: "Profile", users: "Users", network: "Network" };
+const TAB_LABEL = { profile: "Profile", sharing: "Sharing", users: "Users", network: "Network" };
+const ADMIN_TABS = ["users", "network"];
 
 const isAdmin = () => !!(store.get().auth || {}).admin;
 const userName = () => (store.get().auth || {}).user || "";
@@ -31,13 +33,14 @@ export function mount() {
 export function openAccount(tab = "profile") {
   const admin = isAdmin();
   const panels = { profile: profilePanel() };
+  if (sharingOn()) panels.sharing = sharingPanel();      // item 29
   if (admin) {
     panels.users = usersPanel();
     panels.network = networkPanel();
   }
   const tabs = h("div.tabs", { role: "tablist" }, ...Object.keys(panels).map((name) => h("div.tab", {
     dataset: { tab: name }, role: "tab", onclick: () => show(name),
-  }, TAB_LABEL[name], admin && name !== "profile" ? h("span.badge", "admin") : null)));
+  }, TAB_LABEL[name], admin && ADMIN_TABS.includes(name) ? h("span.badge", "admin") : null)));
   const show = (name) => {
     for (const [k, el] of Object.entries(panels)) el.hidden = k !== name;
     for (const t of tabs.children) {

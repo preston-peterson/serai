@@ -7,8 +7,8 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from .. import config, sessions, store
-from . import common
+from .. import config, sessions, shares, store
+from . import common, live
 from .common import _pool
 
 router = APIRouter()
@@ -68,7 +68,33 @@ async def api_sessions(request: Request) -> JSONResponse:
     # everything regardless of who is asking. Only the *response* is scoped to
     # the caller.
     await loop.run_in_executor(_pool, store.upsert, flat)  # saved profiles; /exit keeps them
-    return JSONResponse([s for s in flat if common._owns(sess, s.get("owner", ""))])
+    await live.recheck()        # a tag changed outside serai can end a tag share too
+    tag_shares = await loop.run_in_executor(_pool, shares.load)
+    out = []
+    for rec in flat:
+        prior = by_key.get(f"{rec['host']}::{rec['name']}") or {}
+        shared = prior.get("shared") or {}
+        access = common._access(sess, rec.get("owner", ""), rec.get("tags"), shared, tag_shares)
+        if not access:
+            continue
+        # `access` tells the UI what to offer: someone a session is shared with
+        # gets no owner-only actions, and a viewer gets a read-only pane. Only
+        # the owner (or an admin) sees who it is shared with, and the favorite
+        # star is the owner's, not the viewer's.
+        row = {**rec, "access": access}
+        if access == "owner":
+            row["shared"] = dict(shared)
+            # Everyone it reaches, directly or through one of its tags -- what the
+            # rail's "shared" chip and the edit form show. Never sent to a sharee.
+            owner = rec.get("owner") or ""
+            row["sharing"] = [{"user": u, "level": lv, "via": ""} for u, lv in sorted(shared.items())]
+            for t in rec.get("tags") or []:
+                for u, lv in sorted((tag_shares.get(owner, {}).get(t) or {}).items()):
+                    row["sharing"].append({"user": u, "level": lv, "via": t})
+        else:
+            row["favorite"] = False
+        out.append(row)
+    return JSONResponse(out)
 
 
 @router.post("/api/broadcast")
@@ -123,6 +149,9 @@ async def api_rename(request: Request) -> JSONResponse:
     new_name = sessions.session_name(kind, label)
     loop = asyncio.get_event_loop()
     ok = await loop.run_in_executor(_pool, sessions.run_send, sessions.rename_argv(host, name, new_name))
+    if ok:
+        # favorite, launch and shares live on the profile, not in tmux: move it
+        await live.rename(host, name, new_name)
     sessions.clear_cache(host)  # reflect the change on the next poll without waiting out the TTL
     return JSONResponse({"ok": bool(ok), "name": new_name})
 
@@ -254,6 +283,7 @@ async def api_tags(request: Request) -> JSONResponse:
     # Record the deliberate change (including a clear) straight into the restore
     # snapshot, so upsert's sticky-tags rule doesn't later resurrect old tags.
     await loop.run_in_executor(_pool, store.set_tags, host, name, clean)
+    await live.recheck()        # a tag share follows the tag
     sessions.clear_cache(host)
     return JSONResponse({"ok": bool(ok), "tags": clean})
 

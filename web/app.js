@@ -13,6 +13,7 @@ import * as board from "./features/board.js";
 import * as files from "./features/files.js";
 import * as profile from "./features/profile.js";
 import * as settings from "./features/settings.js";
+import * as sharing from "./features/sharing.js";
 import * as palette from "./features/palette.js";
 import * as favorites from "./features/favorites.js";
 import * as topbar from "./views/topbar.js";
@@ -64,6 +65,7 @@ async function boot() {
   profile.mount();                           // adds its own top-bar button and rail hook
   palette.mount();                           // the ⌕ pill, Ctrl+K, the double-Shift
   favorites.mount();                         // the ★ button and its panel
+  sharing.mount();                           // "Share a tag…" in the workspace picker
   panes.mount(document.getElementById("panes"));
   files.mount(document.getElementById("drawer"));
   board.mount(document.getElementById("board"));

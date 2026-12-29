@@ -27,6 +27,7 @@ from .api import auth as auth_api
 from .api import files as files_api
 from .api import profiles as profiles_api
 from .api import sessions as sessions_api
+from .api import shares as shares_api
 from .api.common import _current_version
 from .ws import attach as ws_api
 
@@ -123,5 +124,6 @@ app.include_router(auth_api.router)
 app.include_router(admin_api.router)
 app.include_router(sessions_api.router)
 app.include_router(profiles_api.router)
+app.include_router(shares_api.router)
 app.include_router(files_api.router)
 app.include_router(ws_api.router)

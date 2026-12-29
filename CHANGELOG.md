@@ -9,6 +9,35 @@ running instance always reports what it is.
 
 ## [Unreleased]
 
+## [3.1.0]
+
+### Added
+
+- **Share a session, or a tag, with another user.** Let someone watch a session
+  of yours (*view*: nothing they type is sent and they never resize it) or work
+  in it alongside you (*use*). Share one session from **Edit session… → Shared
+  with**, or every session with a tag from the workspace picker's **Share a
+  tag…**; a tag share follows the tag. **Account → Sharing** lists what you
+  share and stops any of it; a terminal they already have open is cut off at
+  once, and follows a change between *view* and *use*. The other person sees
+  your sessions in their rail under **shared · *your name***, with a *view*
+  chip when they can only watch, and on the board with your name. Only the
+  owner and admins can edit, restart, relaunch, close, rename, favorite or
+  restore a shared session. Removing a user removes their shares. Needs serai's
+  login. As with ownership, this is organisational, not a sandbox (see README).
+
+### Changed
+
+- **Restoring a stopped saved profile is the owner's (or an admin's) to do**,
+  and the restored session stays the profile owner's. Before, anyone who knew a
+  stopped profile's name could start it and become its owner. A profile with no
+  recorded owner can be restored by an admin only.
+
+### Fixed
+
+- **Renaming a session keeps its favorite and launch choice.** Both stayed
+  behind under the old name, as a saved profile that wasn't running.
+
 ## [3.0.1]
 
 ### Fixed

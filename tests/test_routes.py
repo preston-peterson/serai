@@ -52,6 +52,10 @@ EXPECTED = {
     ("/api/favorite", "POST"),
     ("/api/launch", "POST"),
     ("/api/profiles/forget", "POST"),
+    ("/api/share", "POST"),
+    ("/api/share-tag", "POST"),
+    ("/api/shares", "GET"),
+    ("/api/usernames", "GET"),
     ("/api/files/transfer", "POST"),
     ("/api/dir", "POST"),
     ("/api/upload", "POST"),
@@ -86,4 +90,4 @@ def test_route_table_is_exactly_the_documented_set():
     table = route_table()
     assert table - EXPECTED == set(), f"unexpected routes: {sorted(table - EXPECTED)}"
     assert EXPECTED - table == set(), f"missing routes: {sorted(EXPECTED - table)}"
-    assert len(table) == len(EXPECTED) == 44
+    assert len(table) == len(EXPECTED) == 48

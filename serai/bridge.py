@@ -15,6 +15,8 @@ Wire protocol on the websocket (unchanged transport, new meaning):
                       {"size":{"cols":C,"rows":R}}        the pane is not the
                                                           browser's size; adopt it
                       {"ping":1}                          keepalive
+                      {"readonly":true}                   (ws_attach, before the
+                                                          seed) a view-only share
   text, ->server      {"resize":{"cols":C,"rows":R}}      the browser's size
                       {"ping":1}                          keepalive (ignored)
 
@@ -176,8 +178,14 @@ class Bridge:
                  send_bytes: Callable[[bytes], Awaitable[None]],
                  send_text: Callable[[str], Awaitable[None]],
                  *, cols: int = 80, rows: int = 24, history: int = 10000,
-                 high_water: int = HIGH_WATER) -> None:
+                 high_water: int = HIGH_WATER, read_only: bool = False) -> None:
         self._client = client
+        # A view-only share (item 29): keystrokes are dropped, and the browser's
+        # size never reaches tmux. A control client that never sends
+        # `refresh-client -C` doesn't count towards the window size (measured,
+        # tmux 3.6), so a viewer can't reflow the owner's pane; it adopts the
+        # pane's size from the seed and the size checks instead.
+        self.read_only = read_only
         self._send_bytes = send_bytes
         self._send_text = send_text
         self._cols, self._rows = cols, rows
@@ -229,7 +237,7 @@ class Bridge:
     # -- browser -> tmux ------------------------------------------------------
 
     async def input(self, data: bytes) -> None:
-        if not data or self._pane is None:
+        if not data or self._pane is None or self.read_only:
             return
         try:
             await self._client.send_pane(self._pane, data)
@@ -237,6 +245,8 @@ class Bridge:
             self._jobs.put_nowait("retarget")   # the pane went away under us
 
     async def resize(self, cols: object, rows: object) -> None:
+        if self.read_only:
+            return
         self._cols = clamp_dim(cols, self._cols)
         self._rows = clamp_dim(rows, self._rows)
         # refresh-client -C, never resize-window: the latter flips the window
